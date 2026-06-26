@@ -19,11 +19,19 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import _transcript  # noqa: E402
+import extract_signals  # noqa: E402
 import redact  # noqa: E402
 
 
 def jline(obj):
     return json.dumps(obj)
+
+
+def edit_msg(ts, path, old, new):
+    """A normalized assistant message carrying one Edit tool_use."""
+    return {"timestamp": ts, "role": "assistant", "text": "", "tool_results": [],
+            "tool_uses": [{"name": "Edit",
+                           "input": {"file_path": path, "old_string": old, "new_string": new}}]}
 
 
 SAMPLE_SESSION = [
@@ -90,6 +98,48 @@ class TestRedact(unittest.TestCase):
         text = "just run the tests and commit the change"
         self.assertEqual(redact.redact_text(text, counts), text)
         self.assertEqual(sum(counts.values()), 0)
+
+
+class TestRedoLoops(unittest.TestCase):
+    """The redo-loop signal must distinguish thrashing one spot from authoring a big file."""
+
+    def test_high_volume_authoring_is_not_a_redo_loop(self):
+        # Mirrors the real build_provenance_map.py session: many edits to one large file,
+        # each moving to a different place, over a long span -- with a stray revisit thrown
+        # in to prove it's the *ratio* that gates, not edit volume or an absolute count.
+        msgs = [
+            edit_msg("2026-06-21T10:00:00Z", "big.py", "def a(): pass", "def a(): return 1"),
+            edit_msg("2026-06-21T11:00:00Z", "big.py", "class B:", "class B:\n    x = 1"),
+            edit_msg("2026-06-21T12:00:00Z", "big.py", "import os", "import os, sys"),
+            edit_msg("2026-06-21T13:00:00Z", "big.py", "# TODO header", "# DONE header"),
+            # one revisit: circles back onto edit 1's output (1 of 6 = 0.17 < gate)
+            edit_msg("2026-06-22T08:00:00Z", "big.py", "def a(): return 1", "def a(): return 2"),
+            edit_msg("2026-06-22T09:00:00Z", "big.py", "footer v1", "footer v2"),
+        ]
+        loops = extract_signals.detect_redo_loops("auth", msgs, {"last_ts": "2026-06-22T09:00:00Z"})
+        self.assertEqual(loops, [], "dispersed authoring must not be flagged as a redo loop")
+
+    def test_thrashing_one_spot_is_a_redo_loop(self):
+        # The same config value re-worked over and over: each edit's target is the text the
+        # previous edit just wrote. High revisit ratio -> a genuine loop.
+        msgs = [
+            edit_msg("2026-06-20T10:00:00Z", "config.yaml", "timeout: 30", "timeout: 60"),
+            edit_msg("2026-06-20T10:01:00Z", "config.yaml", "timeout: 60", "timeout: 45"),
+            edit_msg("2026-06-20T10:02:00Z", "config.yaml", "timeout: 45", "timeout: 90"),
+            edit_msg("2026-06-20T10:03:00Z", "config.yaml", "timeout: 90", "timeout: 30"),
+        ]
+        loops = extract_signals.detect_redo_loops("thrash", msgs, {"last_ts": "2026-06-20T10:03:00Z"})
+        self.assertEqual(len(loops), 1)
+        self.assertEqual(loops[0]["target"], "config.yaml")
+        self.assertEqual(loops[0]["edits"], 4)
+        self.assertGreaterEqual(loops[0]["revisit_ratio"], extract_signals.REVISIT_GATE)
+
+    def test_few_edits_never_flagged(self):
+        msgs = [
+            edit_msg("2026-06-20T10:00:00Z", "x.py", "a", "b"),
+            edit_msg("2026-06-20T10:01:00Z", "x.py", "b", "c"),
+        ]
+        self.assertEqual(extract_signals.detect_redo_loops("s", msgs, {}), [])
 
 
 class TestPipelineEndToEnd(unittest.TestCase):
