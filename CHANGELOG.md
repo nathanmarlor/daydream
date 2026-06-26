@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Fix:** redo-loop detection no longer flags a large file authored over a long session.
+  It previously counted every edit to a file and flagged at 3+, so a generator built up
+  over a day (47 edits) looked identical to thrashing one spot. The signal now keys on the
+  *revisit ratio* — the fraction of edits that circle back onto text a previous edit just
+  wrote — gated at 0.4. On one real corpus this cut flagged loops from 219 to 5, all genuine.
+  Each entry now also carries `revisits`, `revisit_ratio`, `span_minutes`, and
+  `max_burst_5min` so the reflection can judge churn instead of inferring it from a raw count.
+
 ## 0.2.0
 
 - **New:** `scripts/daydream.py` — one-command orchestrator for the deterministic prep
