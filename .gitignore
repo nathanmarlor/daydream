@@ -1,0 +1,16 @@
+# Daydream working directory (local-only transcripts, never commit)
+.daydream/
+*.daydream-cache/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
